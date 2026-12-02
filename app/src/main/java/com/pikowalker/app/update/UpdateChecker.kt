@@ -15,7 +15,12 @@ object UpdateChecker {
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("Authorization", "Bearer ${BuildConfig.GITHUB_UPDATE_TOKEN}")
+                // The repo is public, so no token is needed — and sending an expired one makes
+                // GitHub answer 401 "Bad credentials" even for public data, which is exactly
+                // what broke update checks once the baked-in token lapsed.
+                if (BuildConfig.GITHUB_UPDATE_TOKEN.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${BuildConfig.GITHUB_UPDATE_TOKEN}")
+                }
                 setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
                 connectTimeout = 10_000
                 readTimeout = 10_000

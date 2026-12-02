@@ -59,7 +59,7 @@ object ApkDownloader {
         conn.requestMethod = "GET"
         conn.instanceFollowRedirects = false
         conn.setRequestProperty("Accept", "application/octet-stream")
-        if (withAuth) {
+        if (withAuth && BuildConfig.GITHUB_UPDATE_TOKEN.isNotBlank()) {
             conn.setRequestProperty("Authorization", "Bearer ${BuildConfig.GITHUB_UPDATE_TOKEN}")
         }
         conn.connectTimeout = 10_000

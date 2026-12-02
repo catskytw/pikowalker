@@ -35,6 +35,7 @@ class LocationProbe(
     private var callback: LocationCallback? = null
 
     private var fixes = 0
+    private var mockFixes = 0
     private var offTarget = 0
     private var maxOffM = 0.0
     private var lastHeartbeatMs = 0L
@@ -48,7 +49,7 @@ class LocationProbe(
             override fun onLocationResult(result: LocationResult) = result.locations.forEach(::record)
         }
         callback = cb
-        fixes = 0; offTarget = 0; maxOffM = 0.0
+        fixes = 0; mockFixes = 0; offTarget = 0; maxOffM = 0.0
         lastHeartbeatMs = System.currentTimeMillis()
         runCatching { client.requestLocationUpdates(request, cb, Looper.getMainLooper()) }
             .onFailure {
@@ -68,6 +69,7 @@ class LocationProbe(
         val (lat, lng) = simulatedPosition()
         val off = FloatArray(1).also { Location.distanceBetween(lat, lng, loc.latitude, loc.longitude, it) }[0].toDouble()
         fixes++
+        if (isMock(loc)) mockFixes++
         if (off > OFF_TARGET_M) {
             offTarget++
             if (off > maxOffM) maxOffM = off
@@ -79,8 +81,8 @@ class LocationProbe(
         }
         val now = System.currentTimeMillis()
         if (now - lastHeartbeatMs >= HEARTBEAT_MS) {
-            DebugLogger.log("Probe", "近 ${(now - lastHeartbeatMs) / 1000}s 收到 $fixes 筆，偏離 $offTarget 筆，最大偏離 ${"%.0f".format(maxOffM)}m，模擬位置推送最大間隔 ${maxPushGapMs()}ms")
-            fixes = 0; offTarget = 0; maxOffM = 0.0
+            DebugLogger.log("Probe", "近 ${(now - lastHeartbeatMs) / 1000}s 收到 $fixes 筆（其中 isMock=true $mockFixes 筆），偏離 $offTarget 筆，最大偏離 ${"%.0f".format(maxOffM)}m，模擬位置推送最大間隔 ${maxPushGapMs()}ms")
+            fixes = 0; mockFixes = 0; offTarget = 0; maxOffM = 0.0
             lastHeartbeatMs = now
         }
     }

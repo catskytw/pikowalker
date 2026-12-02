@@ -58,6 +58,11 @@ class PikStepApp : Application() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
         }
         providers.forEach { runCatching { lm.removeTestProvider(it) } }
+        // Play Services' own mock mode outlives this process if it was killed mid-walk, and while
+        // it's on the real location is withheld from every app — same self-heal, same reason.
+        runCatching {
+            com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(this).setMockMode(false)
+        }
     }
 }
 

@@ -6,6 +6,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.os.SystemClock
+import com.google.android.gms.location.LocationServices
 import com.pikowalker.app.debug.DebugLogger
 import com.pikowalker.app.model.WaypointLoopMode
 import kotlin.math.atan2
@@ -43,6 +44,16 @@ class LocationSimulator(private val context: Context) {
     private var gpsProviderAdded = false
     private var networkProviderAdded = false
     private var fusedProviderAdded = false
+
+    // Google Play Services' FusedLocationProviderClient is what most games (Pikmin Bloom
+    // included) read, and it keeps its own real-world sources (Wi-Fi / GNSS) that the platform
+    // test providers above can't override — LocationProbe logged it handing out the real fix
+    // (provider=fused, isMock=false) for 1–2 minute stretches while every platform push was
+    // succeeding. Its own mock mode is the only supported way to make it emit just our fixes.
+    private val fusedClient = LocationServices.getFusedLocationProviderClient(context.applicationContext)
+    @Volatile private var fusedMockModeOn = false
+    private var fusedMockModeRequestedAtMs = 0L
+    private var fusedMockPushFailures = 0
 
     // Consecutive location-push failures since the last successful push, per provider — used to
     // decide when to stop silently self-healing and actually surface an error to the user.
@@ -113,7 +124,48 @@ class LocationSimulator(private val context: Context) {
         // GPS_PROVIDER directly.
         reRegisterNetworkProvider()
         reRegisterFusedProvider()
+        requestFusedMockMode()
         return true
+    }
+
+    /** Turns on Play Services' mock mode. Async — [fusedMockModeOn] only flips once it's
+     *  confirmed, and [pushFusedClientLocation] does nothing until then. Throttled so the
+     *  self-heal in [pushFusedClientLocation] can call it freely without piling up requests. */
+    private fun requestFusedMockMode() {
+        val now = System.currentTimeMillis()
+        if (now - fusedMockModeRequestedAtMs < FUSED_MOCK_MODE_RETRY_MS) return
+        fusedMockModeRequestedAtMs = now
+        runCatching {
+            fusedClient.setMockMode(true)
+                .addOnSuccessListener {
+                    // stop() may have run while this was in flight — don't resurrect the flag.
+                    fusedMockModeOn = gpsProviderAdded
+                    DebugLogger.log("Location", "Play Services mock mode 已開啟")
+                }
+                .addOnFailureListener {
+                    fusedMockModeOn = false
+                    DebugLogger.log("Location", "Play Services mock mode 開啟失敗：$it")
+                }
+        }.onFailure { DebugLogger.log("Location", "Play Services mock mode 開啟例外：$it") }
+    }
+
+    /** Hands the same fix to Play Services' own client so it stops falling back to the real one. */
+    private fun pushFusedClientLocation(loc: Location) {
+        if (!fusedMockModeOn) {
+            requestFusedMockMode() // not on yet, or something turned it off — try again (throttled)
+            return
+        }
+        runCatching {
+            fusedClient.setMockLocation(Location(loc))
+                .addOnSuccessListener { fusedMockPushFailures = 0 }
+                .addOnFailureListener {
+                    // Mock mode was dropped under us (e.g. Play Services restarted): re-enable.
+                    fusedMockModeOn = false
+                    if (fusedMockPushFailures++ % 15 == 0) {
+                        DebugLogger.log("Location", "Play Services setMockLocation 失敗（連續 $fusedMockPushFailures）：$it")
+                    }
+                }
+        }.onFailure { DebugLogger.log("Location", "Play Services setMockLocation 例外：$it") }
     }
 
     /** Fully removes then re-adds the GPS test provider, mirroring exactly what a manual full
@@ -157,8 +209,8 @@ class LocationSimulator(private val context: Context) {
     /** FUSED_PROVIDER is AOSP's own platform fusion provider (API 31+) — distinct from Google
      *  Play Services' proprietary FusedLocationProviderClient, which most third-party apps
      *  (Pikmin Bloom included) actually use and which isn't reachable through this API at all.
-     *  Mocking it here only helps the subset of apps that query the platform provider directly,
-     *  but costs nothing to also cover. */
+     *  Mocking it here only helps the subset of apps that query the platform provider directly —
+     *  the Play Services client is covered separately, see [requestFusedMockMode]. */
     private fun reRegisterFusedProvider(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
         return try {
@@ -202,6 +254,12 @@ class LocationSimulator(private val context: Context) {
             } catch (e: Exception) { DebugLogger.log("Location", "stop() 清除 fused provider 失敗：$e") }
             fusedProviderAdded = false
         }
+        // Must be switched off again: while mock mode is on, Play Services refuses to report the
+        // real location to *any* app on the phone.
+        fusedMockModeOn = false
+        fusedMockModeRequestedAtMs = 0L
+        runCatching { fusedClient.setMockMode(false) }
+            .onFailure { DebugLogger.log("Location", "stop() 關閉 Play Services mock mode 失敗：$it") }
         wpIndex = 0; reachedEnd = false
         lastPushElapsedMs = 0L; maxPushGapMs = 0L
         // Reset so a fresh session doesn't inherit a near-threshold streak from whatever the
@@ -462,5 +520,20 @@ class LocationSimulator(private val context: Context) {
                 onPersistentFailure?.invoke()
             }
         }
+
+        // Same fix, through Play Services' own mock path.
+        if (gpsProviderAdded) {
+            pushFusedClientLocation(Location("fused").apply {
+                latitude = lat; longitude = lng; altitude = 15.0
+                accuracy = 3.0f; this.speed = speed
+                this.time = time
+                elapsedRealtimeNanos = elapsed
+                if (bearing != null) this.bearing = bearing
+            })
+        }
+    }
+
+    private companion object {
+        const val FUSED_MOCK_MODE_RETRY_MS = 5_000L
     }
 }
